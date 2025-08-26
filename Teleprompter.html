@@ -1,0 +1,558 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Teleprompter – Bottom Controls & Lookahead (DE) – Improved</title>
+<style>
+  :root{
+    --fontSize: 30px;
+    --lineHeight: 1.5;
+    --maxWidth: 900px;
+    --dim-old: 0.35;   /* ältere gelesene Zeilen */
+    --dim-prev: 0.85;  /* direkt vorherige Zeile: nur minimal dunkler */
+  }
+  *{box-sizing:border-box}
+  html,body{height:100%;margin:0;background:#0b0c0f;color:#e9eef3;font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Arial,sans-serif}
+  /* Lesebereich ganz oben, kaum Rand */
+  main#scrollArea{
+    height: calc(100vh - 220px); /* wird via JS exakt gesetzt */
+    overflow:auto; scroll-behavior:smooth;
+    padding: 4px 18px 12px;
+    border-top: 0;
+  }
+  #stage{
+    margin: 2px auto 8px; /* minimaler Top-Rand */
+    max-width:var(--maxWidth);
+    font-size:var(--fontSize);
+    line-height:var(--lineHeight);
+    text-align:center; /* Mitte */
+  }
+  .line{padding:6px 2px; border-radius:8px; margin:0; text-align:center; display:block; cursor:text;}
+  .line:not(.current):not(.done):not(.just-done){opacity:0.95}
+  .line.done{opacity:var(--dim-old)}
+  .line.just-done{opacity:var(--dim-prev)} /* die direkt vorherige Zeile */
+  .line.current{position:relative; background:linear-gradient(90deg, #12203a 0%, #0e162a 100%);}
+  .line.current::before{
+    content:"AKTUELLE ZEILE (2. sichtbar)";
+    position:absolute; top:-20px; left:50%; transform:translateX(-50%);
+    font-size:12px; color:#9fb7ff; letter-spacing:.08em;
+  }
+  .tok{user-select:none}
+  .tok.past{opacity:0.45}
+
+  /* Footer: komplette Bedienung unten, sticky */
+  footer#panel{
+    position:sticky; bottom:0; z-index:10;
+    background:linear-gradient(0deg, #0b0c0f 0%, #0b0c0fea 60%, #0b0c0f00 100%);
+    border-top:1px solid #1b1f27;
+    padding:10px 12px 14px;
+    backdrop-filter: blur(6px);
+  }
+  .row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
+  .box{background:#111522;border:1px solid #242a38;border-radius:10px;padding:8px 10px}
+  .controls .box{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+  label.ctrl{display:flex;gap:8px;align-items:center;font-size:14px}
+  input[type="range"]{width:180px}
+  .btn{display:inline-flex;align-items:center;gap:8px;background:#16233d;border:1px solid #2b3c63;border-radius:10px;padding:8px 12px;cursor:pointer}
+  .btn:hover{background:#1a2a4a}
+  .sr-only{position:absolute !important; width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
+  a.btn{color:#e9eef3;text-decoration:none}
+  #micBtn{font-weight:700}
+  #micBtn.running{outline:2px solid #37d67a; box-shadow:0 0 0 3px #37d67a33}
+  #micBtn.paused{outline:2px solid #ffbd2f; box-shadow:0 0 0 3px #ffbd2f33}
+
+  /* Live-Text & Status */
+  #recognized{font-family:ui-monospace,Consolas,monospace;background:#0e1321;border:1px solid #273147;border-radius:10px;padding:10px;max-height:90px;overflow:auto;min-width:280px}
+  .chips{display:flex;gap:8px;flex-wrap:wrap}
+  .chip{font-size:12px;background:#101521;border:1px solid #2a3347;border-radius:999px;padding:6px 10px}
+</style>
+</head>
+<body>
+
+<main id="scrollArea" aria-label="Teleprompter">
+  <div id="stage" aria-live="off"></div>
+</main>
+
+<footer id="panel" aria-label="Bedienfeld">
+  <div class="row controls">
+    <div class="box">
+      <label class="btn">
+        <input id="fileInput" type="file" accept=".txt,.md,.html,.htm,.rtf" class="sr-only" />
+        📄 Textdatei laden
+      </label>
+      <button id="exampleBtn" class="btn" type="button">🧪 Beispieltext</button>
+      <button id="resetBtn" class="btn" type="button">↺ Reset</button>
+
+      <!-- WICHTIG: Deine exakten Standardwerte beibehalten -->
+      <label class="ctrl">🔤 Größe
+        <input type="range" id="fs" min="16" max="120" step="1" value="80" />
+      </label>
+      <label class="ctrl">↕️ Zeilenabstand
+        <input type="range" id="lh" min="0.8" max="2.0" step="0.05" value="1" />
+      </label>
+      <label class="ctrl">↔️ Textbreite
+        <input type="range" id="tw" min="480" max="1800" step="10" value="1400" />
+      </label>
+
+      <label class="ctrl">🎯 Min. Wort-Treffer
+        <input type="range" id="minHits" min="1" max="8" step="1" value="3" />
+        <span id="minHitsVal">3</span>
+      </label>
+      <label class="ctrl">📈 Abdeckung %
+        <input type="range" id="minCover" min="10" max="80" step="5" value="30" />
+        <span id="minCoverVal">30</span>
+      </label>
+
+      <button id="micBtn" class="btn" type="button">🎙️ Start</button>
+    </div>
+  </div>
+
+  <div class="row" style="margin-top:10px">
+    <div class="box" style="flex:1 1 420px">
+      <div style="margin-bottom:6px;color:#b8c7dd">Erkannte Sprache (gekürzt):</div>
+      <div id="recognized"></div>
+    </div>
+    <div class="box" style="flex:0 0 320px">
+      <div style="margin-bottom:6px;color:#b8c7dd">Matching-Status:</div>
+      <div class="chips">
+        <span class="chip">Zeile: <span id="lineIdx">–</span></span>
+        <span class="chip">Treffer: <span id="hits">0</span></span>
+        <span class="chip">Coverage: <span id="score">0%</span></span>
+        <span class="chip">State: <span id="state">idle</span></span>
+      </div>
+    </div>
+  </div>
+</footer>
+
+<!-- Roh-HTML-Container (unsichtbar) -->
+<div id="raw" class="sr-only" aria-hidden="true"></div>
+
+<script>
+(function(){
+  const $ = s=>document.querySelector(s);
+  const stage = $('#stage');
+  const raw = $('#raw');
+  const scrollArea = $('#scrollArea');
+  const recognizedOut = $('#recognized');
+  const hitsOut = $('#hits');
+  const scoreOut = $('#score');
+  const lineIdxOut = $('#lineIdx');
+  const stateOut = $('#state');
+  const micBtn = $('#micBtn');
+  const panel = $('#panel');
+
+  // Layout: Höhe des Panels messen -> Lesebereich anpassen
+  function adjustLayout(){
+    const h = panel.offsetHeight || 220;
+    scrollArea.style.height = `calc(100vh - ${h}px)`;
+    scrollArea.style.paddingBottom = `8px`;
+  }
+  window.addEventListener('resize', adjustLayout);
+
+  // Konfiguration
+  const LOOKAHEAD = 2;              // wie viele Folgezeilen prüfen (deine Einstellung)
+  const ADVANCE_COOLDOWN_MS = 300;  // verhindert Doppelsprünge durch mehrere Events
+  let lastAdvanceAt = 0;
+
+  // Rolling Buffer für erkannte Wörter (≈ 1–2 sichtbare Zeilen)
+  let recBufferWords = [];
+  let lastChunk = ""; // um identische Interim-Events zu ignorieren
+
+  let lines = []; // [{el, offsetSpanIdx}]
+  let currentIndex = 0;
+
+  const STOP_DE = new Set(["der","die","das","und","oder","aber","den","dem","des","ein","eine","einer","einem","einen","ist","sind","war","waren","bin","bist","sein","im","in","am","an","auch","mit","von","zu","für","auf","wie","so","wenn","dass","daß","nicht","nur","noch","schon","es","man","wir","ihr","sie","ich","du","er","sie","es"]);
+
+  function normalizeWords(s){
+    return (s||"")
+      .toLowerCase()
+      .replace(/[‐-―]/g,"-")
+      .replace(/[.,!?;:()«»"„“‚’'…]/g," ")
+      .replace(/\s+/g," ")
+      .trim()
+      .split(" ")
+      .filter(w => w && !STOP_DE.has(w) && !/^\d+$/.test(w));
+  }
+
+  function updateIndicators(h=0,cov=0){
+    lineIdxOut.textContent = lines.length ? `${currentIndex+1}/${lines.length}` : "–";
+    hitsOut.textContent = String(h);
+    scoreOut.textContent = `${Math.round(cov)}%`;
+  }
+
+  // Tokenizer bewahrt Inline-Styles
+  function tokenize(node, styles, out){
+    styles = styles || {};
+    out = out || [];
+    if(node.nodeType === Node.TEXT_NODE){
+      const raw = node.textContent.replace(/\s+/g,' ').replace(/^\s|\s$/g, m=>m?'':'');
+      if(!raw) return out;
+      const tokens = raw.match(/(\S+|\s+)/g) || [raw];
+      for(const t of tokens) out.push({type:'text', text:t, styles});
+    } else if(node.nodeType === Node.ELEMENT_NODE){
+      const tag = node.tagName;
+      let st = {...styles};
+      if(tag==='STRONG'||tag==='B') st.b = true;
+      if(tag==='EM'||tag==='I') st.i = true;
+      if(tag==='U') st.u = true;
+      if(tag==='S'||tag==='DEL') st.s = true;
+      if(tag==='CODE'||tag==='KBD'||tag==='SAMP') st.code = true;
+      if(tag==='A') st.a = true;
+      if(tag==='BR'){ out.push({type:'br'}); return out; }
+      if(['P','DIV','H1','H2','H3','H4','H5','H6','LI','BLOCKQUOTE'].includes(tag) && out.length && out[out.length-1]?.type!=='br'){
+        out.push({type:'br'});
+      }
+      for(const ch of Array.from(node.childNodes)) tokenize(ch, st, out);
+      if(['P','DIV','H1','H2','H3','H4','H5','H6','LI','BLOCKQUOTE'].includes(tag)) out.push({type:'br'});
+    }
+    return out;
+  }
+  function spanForToken(tok){
+    const span = document.createElement('span');
+    span.textContent = tok.text;
+    if(/\S/.test(tok.text)) span.classList.add('tok');
+    if(tok.styles){
+      if(tok.styles.b) span.classList.add('b');
+      if(tok.styles.i) span.classList.add('i');
+      if(tok.styles.u) span.classList.add('u');
+      if(tok.styles.s) span.classList.add('s');
+      if(tok.styles.code) span.classList.add('code');
+      if(tok.styles.a) span.classList.add('a');
+    }
+    return span;
+  }
+
+  // sichtbare Zeilen (Wrap) bilden
+  function buildVisualLinesFromHTML(html){
+    raw.innerHTML = html;
+    stage.innerHTML = '';
+    lines = [];
+    currentIndex = 0;
+
+    const nodes = Array.from(raw.childNodes);
+    let lineDiv = null;
+    let currentTop = null;
+
+    function newLine(){
+      const ld = document.createElement('div');
+      ld.className = 'line';
+      stage.appendChild(ld);
+      return ld;
+    }
+
+    for(const topNode of nodes){
+      const toks = tokenize(topNode, {}, []);
+      for(const tok of toks){
+        if(tok.type==='br'){
+          if(!lineDiv) lineDiv = newLine();
+          lineDiv = null; currentTop = null;
+          continue;
+        }
+        const span = spanForToken(tok);
+        if(!lineDiv) { lineDiv = newLine(); currentTop = null; }
+        lineDiv.appendChild(span);
+
+        const top = span.offsetTop;
+        if(currentTop===null) currentTop = top;
+        else if(top > currentTop){
+          lineDiv.removeChild(span);
+          lineDiv = newLine();
+          currentTop = null;
+          lineDiv.appendChild(span);
+          currentTop = span.offsetTop;
+        }
+      }
+    }
+    Array.from(stage.querySelectorAll('.line')).forEach(ld=>{
+      if(!ld.textContent.trim()) ld.remove();
+    });
+
+    for(const el of Array.from(stage.querySelectorAll('.line'))){
+      lines.push({ el, offsetSpanIdx: 0 });
+    }
+
+    stage.onclick = onStageClick; // einmalig binden
+    if(lines[0]){
+      lines[0].el.classList.add('current');
+      applyPrevClasses();
+      scrollCurrentAsSecond();
+    }
+    updateIndicators();
+    adjustLayout();
+  }
+
+  // aktuelle Zeile als 2. sichtbare scrollen
+  function scrollCurrentAsSecond(){
+    const cur = lines[currentIndex];
+    if(!cur) return;
+    const prev = lines[currentIndex-1];
+    const targetEl = prev ? prev.el : cur.el;
+    const top = targetEl.offsetTop - stage.offsetTop;
+    scrollArea.scrollTo({ top, behavior:"smooth" });
+  }
+
+  // Klassen für gelesen/vorherige setzen
+  function applyPrevClasses(){
+    lines.forEach(l=>{
+      l.el.classList.remove('done','just-done','current');
+      Array.from(l.el.childNodes).forEach(s=>s.classList.remove('past'));
+    });
+    lines.forEach((l,i)=>{
+      if(i < currentIndex-1){
+        l.el.classList.add('done');
+        Array.from(l.el.childNodes).forEach(s=>s.classList.add('past'));
+      } else if(i === currentIndex-1){
+        l.el.classList.add('just-done');
+        Array.from(l.el.childNodes).forEach(s=>s.classList.add('past'));
+      } else if(i === currentIndex){
+        l.el.classList.add('current');
+        const spans = Array.from(l.el.childNodes);
+        spans.forEach((s,idx)=> s.classList.toggle('past', idx < (l.offsetSpanIdx|0)));
+      }
+    });
+  }
+
+  // Click-to-resume
+  function onStageClick(e){
+    const tok = e.target.closest('.tok');
+    const lineEl = (tok ? tok.closest('.line') : e.target.closest('.line'));
+    if(!lineEl) return;
+
+    const lineIdx = lines.findIndex(l => l.el === lineEl);
+    if(lineIdx === -1) return;
+
+    const spansAll = Array.from(lineEl.childNodes);
+    let offsetIdx = 0;
+    if(tok){
+      offsetIdx = spansAll.indexOf(tok);
+      if(offsetIdx < 0) offsetIdx = 0;
+    }
+    setCurrentAt(lineIdx, offsetIdx);
+  }
+  function setCurrentAt(lineIdx, offsetSpanIdx){
+    currentIndex = Math.max(0, Math.min(lineIdx, lines.length-1));
+    lines[currentIndex].offsetSpanIdx = Math.max(0, offsetSpanIdx|0);
+    // beim manuellen Springen Puffer leeren, damit nichts „nachzieht“
+    recBufferWords = [];
+    lastChunk = "";
+    recognizedOut.textContent = "";
+    applyPrevClasses();
+    updateIndicators(0,0);
+    scrollCurrentAsSecond();
+  }
+
+  // Datei laden
+  $('#fileInput').addEventListener('change', async e=>{
+    const file = e.target.files?.[0]; if(!file) return;
+    const text = await file.text();
+    const isHTML = /\.html?$/i.test(file.name) || /<\s*(p|div|h\d|strong|em|span|br|ul|ol|li)\b/i.test(text);
+    const html = isHTML ? text : text
+      .replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")
+      .replace(/\r\n/g,"\n").replace(/\r/g,"\n")
+      .split("\n").map(p => p.trim()).filter(Boolean).map(p => `<p>${p}</p>`).join("\n");
+    buildVisualLinesFromHTML(html);
+  });
+  $('#exampleBtn').addEventListener('click', ()=>{
+    const sample = `
+      <h2><em>Teleprompter</em> – Bottom Controls</h2>
+      <p><strong>Aktuelle Zeile ist die zweite sichtbare.</strong> Die vorige bleibt oben leicht abgedunkelt.</p>
+      <p>Wenn eine Zeile nicht erkannt wird, springt er automatisch zur nächsten passenden (Lookahead).</p>
+      <p>Klicke ein Wort, um ab dort weiterzumachen.</p>
+    `;
+    buildVisualLinesFromHTML(sample);
+  });
+  $('#resetBtn').addEventListener('click', ()=>{
+    if(!lines.length) return;
+    currentIndex = 0;
+    lines.forEach(l=>{ l.offsetSpanIdx = 0; });
+    recBufferWords = [];
+    lastChunk = "";
+    applyPrevClasses();
+    recognizedOut.textContent = "";
+    updateIndicators();
+    scrollCurrentAsSecond();
+  });
+
+  // Style-Regler (Reflow + Layout)
+  const fs=$('#fs'), lh=$('#lh'), tw=$('#tw');
+  const minHits=$('#minHits'), minCover=$('#minCover');
+  const minHitsVal=$('#minHitsVal'), minCoverVal=$('#minCoverVal');
+
+  function applyVars(){
+    document.documentElement.style.setProperty('--fontSize', fs.value+'px');
+    document.documentElement.style.setProperty('--lineHeight', lh.value);
+    document.documentElement.style.setProperty('--maxWidth', tw.value+'px');
+  }
+  fs.addEventListener('input', ()=>{ applyVars(); reflow(); });
+  lh.addEventListener('input', ()=>{ applyVars(); reflow(); });
+  tw.addEventListener('input', ()=>{ applyVars(); reflow(); });
+  minHits.addEventListener('input', ()=>{ minHitsVal.textContent = minHits.value; });
+  minCover.addEventListener('input', ()=>{ minCoverVal.textContent = minCover.value; });
+  applyVars();
+
+  function reflow(){
+    if(!raw.innerHTML.trim()) return;
+    const html = raw.innerHTML;
+    const idx = currentIndex;
+    buildVisualLinesFromHTML(html);
+    setCurrentAt(Math.min(idx, lines.length-1), 0);
+    adjustLayout();
+  }
+
+  // ===== Matching-Helpers =====
+  function wordsOfLine(i, fromOffset){
+    const line = lines[i];
+    if(!line) return [];
+    const spans = Array.from(line.el.childNodes);
+    const start = fromOffset ? (line.offsetSpanIdx|0) : 0;
+    const text = spans.slice(start).map(s=>s.textContent).join('');
+    return normalizeWords(text);
+  }
+  function matchScore(recWords, lineWords){
+    const setLine = new Set(lineWords);
+    let hits=0; const seen = new Set();
+    for(const w of recWords){ if(setLine.has(w) && !seen.has(w)){ seen.add(w); hits++; } }
+    const coverage = lineWords.length ? (hits/lineWords.length)*100 : 0;
+    return { hits, coverage };
+  }
+  function bigrams(words){
+    const s = new Set();
+    for(let i=0;i<words.length-1;i++) s.add(words[i]+'|'+words[i+1]);
+    return s;
+  }
+  function countBigramMatches(a, b){
+    if(a.size===0 || b.size===0) return 0;
+    let c=0; for(const x of a){ if(b.has(x)) c++; } return c;
+  }
+  function thresholdsOK(hits, cov){ // Standard (für aktuelle Zeile)
+    return hits >= Number(minHits.value) || cov >= Number(minCover.value);
+  }
+  function thresholdsOKLookahead(hits, cov, bigramMatches){ // Strenger für Sprung nach vorne
+    const minHitsLA = Number(minHits.value) + 1;
+    const minCoverLA = Number(minCover.value) + 10;
+    return (bigramMatches >= 1) && (hits >= minHitsLA || cov >= minCoverLA);
+  }
+  function firstPortion(words, portion=0.7){
+    return words.slice(0, Math.max(1, Math.ceil(words.length*portion)));
+  }
+
+  function advanceTo(index){
+    const now = Date.now();
+    if(now - lastAdvanceAt < ADVANCE_COOLDOWN_MS) return; // Cooldown
+    lastAdvanceAt = now;
+
+    currentIndex = Math.max(0, Math.min(index, lines.length-1));
+    lines.forEach((l,i)=>{ l.offsetSpanIdx = (i===currentIndex ? (l.offsetSpanIdx|0) : 0); });
+    // Beim Sprung: Erkennungs-Puffer leeren (verhindert Ketten-Sprünge)
+    recBufferWords = [];
+    lastChunk = "";
+    applyPrevClasses();
+    updateIndicators(0,0);
+    recognizedOut.textContent = ""; // optional: letzten Buffer anzeigen => recBufferWords.join(' ')
+    scrollCurrentAsSecond();
+  }
+
+  function recWindowWords(){
+    // Dynamisch: etwa Summe der nächsten zwei Zeilen (fallback 28)
+    const cur = wordsOfLine(currentIndex, true);
+    const nxt = wordsOfLine(currentIndex+1, false);
+    const count = (cur.length + nxt.length);
+    return Math.max(12, Math.min(60, count || 28));
+  }
+
+  function tryAdvanceWith(recWords){
+    if(!lines.length) return;
+
+    // 1) Aktuelle Zeile ab Offset
+    const curWords = wordsOfLine(currentIndex, true);
+    let {hits, coverage} = matchScore(recWords, curWords);
+    updateIndicators(hits, coverage);
+
+    if(thresholdsOK(hits, coverage)){
+      advanceTo(currentIndex+1);
+      return;
+    }
+
+    // 2) Lookahead (strenger, mit Bigram-Bedingung, erstes 70%-Segment der Zielzeile)
+    const recBi = bigrams(recWords);
+    const end = Math.min(lines.length-1, currentIndex + LOOKAHEAD);
+    for(let i=currentIndex+1; i<=end; i++){
+      const lw = firstPortion(wordsOfLine(i, false), 0.7);
+      const s = matchScore(recWords, lw);
+      const bi = bigrams(lw);
+      const biMatches = countBigramMatches(recBi, bi);
+      if(thresholdsOKLookahead(s.hits, s.coverage, biMatches)){
+        advanceTo(i);
+        return;
+      }
+    }
+    // keine Übereinstimmung => warten auf nächste Events
+  }
+
+  // Spracherkennung: verarbeite NUR das jüngste Resultat + Rolling-Window
+  let recognition = null, listening=false;
+  function supportsSpeech(){ return 'webkitSpeechRecognition' in window || 'SpeechRecognition' in window; }
+  function createRecognition(){
+    const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if(!SR) return null;
+    const r = new SR();
+    r.continuous = true;
+    r.interimResults = true;
+    r.lang = 'de-DE';
+    return r;
+  }
+  function startListening(){
+    if(!supportsSpeech()){ alert('Bitte Chrome verwenden: Web Speech API erforderlich.'); return; }
+    if(!recognition) recognition = createRecognition();
+    try{
+      recognition.start();
+      listening=true;
+      micBtn.classList.add('running');
+      micBtn.classList.remove('paused');
+      stateOut.textContent='listening';
+    }catch(e){}
+  }
+  function stopListening(){
+    if(recognition) recognition.stop();
+    listening=false;
+    micBtn.classList.remove('running'); micBtn.classList.add('paused');
+    stateOut.textContent='paused';
+  }
+  $('#micBtn').addEventListener('click', ()=> listening ? stopListening() : startListening());
+
+  if(supportsSpeech()){
+    recognition = createRecognition();
+    recognition.onresult = (evt)=>{
+      // Nur das jüngste Resultat als "Chunk" verarbeiten – kein endloses Aufsummieren
+      const lastRes = evt.results[evt.results.length-1];
+      if(!lastRes) return;
+      const chunk = (lastRes[0]?.transcript || "").trim();
+      if(!chunk || chunk === lastChunk) return; // Duplikate ignorieren
+      lastChunk = chunk;
+
+      // Rolling Window begrenzen auf ~1–2 Zeilen
+      const words = normalizeWords(chunk);
+      if(words.length){
+        recBufferWords.push(...words);
+        const W = recWindowWords();
+        if(recBufferWords.length > W) recBufferWords = recBufferWords.slice(-W);
+        recognizedOut.textContent = recBufferWords.join(' '); // gekürzt anzeigen
+        tryAdvanceWith(recBufferWords.slice()); // Kopie
+      }
+    };
+    recognition.onend = ()=>{ if(listening){ try{recognition.start();}catch(e){} } else { stateOut.textContent='idle'; } };
+    recognition.onerror = (e)=>{ stateOut.textContent='error'; console.error('Speech error:', e); };
+  } else {
+    stateOut.textContent = 'no-speech-api';
+  }
+
+  // Start
+  buildVisualLinesFromHTML(`<p><strong>Willkommen!</strong> Oben minimaler Rand, Bedienung unten.</p>
+                            <p>Aktuelle Zeile ist die <em>zweite sichtbare</em>. Bei Nicht-Erkennung springt der Prompter zur nächsten passenden Zeile.</p>
+                            <p>Klicke ein Wort, um ab dort fortzufahren.</p>`);
+  adjustLayout();
+})();
+</script>
+</body>
+</html>
