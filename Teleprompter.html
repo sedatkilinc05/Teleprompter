@@ -38,7 +38,10 @@
     position:absolute; top:-20px; left:50%; transform:translateX(-50%);
     font-size:12px; color:#9fb7ff; letter-spacing:.08em;
   }
-  .tok{user-select:none}
+  .tok{
+    -webkit-user-select: none;
+    user-select:none;
+  }
   .tok.past{opacity:0.45}
 
   /* Footer: komplette Bedienung unten, sticky */
@@ -47,6 +50,7 @@
     background:linear-gradient(0deg, #0b0c0f 0%, #0b0c0fea 60%, #0b0c0f00 100%);
     border-top:1px solid #1b1f27;
     padding:10px 12px 14px;
+    -webkit-backdrop-filter: blur(6px);
     backdrop-filter: blur(6px);
   }
   .row{display:flex;flex-wrap:wrap;gap:12px;align-items:center}
@@ -88,6 +92,22 @@
       <label class="ctrl">🔤 Größe
         <input type="range" id="fs" min="16" max="120" step="1" value="80" />
       </label>
+      <label class="ctrl">🔤 Größe
+        <select name="selectLanguage" id="selectLanguage">
+          <option value="de-DE" selected>Deutsch (DE)</option>
+          <option value="tr-TR">Türkçe (TR)</option>
+          <option value="en-US">Englisch (US)</option>
+          <option value="es-ES">Spanisch (ES)</option>
+          <option value="fr-FR">Französisch (FR)</option>
+          <option value="it-IT">Italienisch (IT)</option>
+          <option value="ja-JP">Japanisch (JP)</option>
+          <option value="ko-KR">Koreanisch (KR)</option>
+          <option value="nl-NL">Niederländisch (NL)</option>
+          <option value="pt-BR">Portugiesisch (BR)</option>
+          <option value="ru-RU">Russisch (RU)</option>
+          <option value="zh-CN">Chinesisch (CN)</option>
+        </select>
+      </label>
       <label class="ctrl">↕️ Zeilenabstand
         <input type="range" id="lh" min="0.8" max="2.0" step="0.05" value="1" />
       </label>
@@ -120,6 +140,7 @@
         <span class="chip">Treffer: <span id="hits">0</span></span>
         <span class="chip">Coverage: <span id="score">0%</span></span>
         <span class="chip">State: <span id="state">idle</span></span>
+        <span class="chip">Language: <span id="stateLanguage">--</span></span>
       </div>
     </div>
   </div>
@@ -141,6 +162,7 @@
   const stateOut = $('#state');
   const micBtn = $('#micBtn');
   const panel = $('#panel');
+  const stateLanguage = $('#stateLanguage');
 
   // Layout: Höhe des Panels messen -> Lesebereich anpassen
   function adjustLayout(){
@@ -376,6 +398,7 @@
 
   // Style-Regler (Reflow + Layout)
   const fs=$('#fs'), lh=$('#lh'), tw=$('#tw');
+  const langSelect = $('#selectLanguage');
   const minHits=$('#minHits'), minCover=$('#minCover');
   const minHitsVal=$('#minHitsVal'), minCoverVal=$('#minCoverVal');
 
@@ -499,18 +522,20 @@
     const r = new SR();
     r.continuous = true;
     r.interimResults = true;
-    r.lang = 'de-DE';
+    r.lang = $('#selectLanguage').value || 'de-DE';
     return r;
   }
   function startListening(){
     if(!supportsSpeech()){ alert('Bitte Chrome verwenden: Web Speech API erforderlich.'); return; }
     if(!recognition) recognition = createRecognition();
     try{
+      recognition.lang = $('#selectLanguage').value 
       recognition.start();
       listening=true;
       micBtn.classList.add('running');
       micBtn.classList.remove('paused');
       stateOut.textContent='listening';
+      stateLanguage.textContent = recognition.lang;
     }catch(e){}
   }
   function stopListening(){
@@ -520,6 +545,18 @@
     stateOut.textContent='paused';
   }
   $('#micBtn').addEventListener('click', ()=> listening ? stopListening() : startListening());
+  $('#selectLanguage').addEventListener('change', (event)=>{
+    console.log('Language changed', event);
+/*     
+    if(!recognition) recognition = createRecognition();
+    recognition.lang = event.currentTop.value || 'de-DE';
+    stateLanguage.textContent = recognition.lang;
+ */
+    if(!listening) return;
+    stopListening();
+    setTimeout(()=>startListening(), 200);
+
+  });
 
   if(supportsSpeech()){
     recognition = createRecognition();
